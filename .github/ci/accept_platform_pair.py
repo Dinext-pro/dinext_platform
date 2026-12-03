@@ -1,4 +1,4 @@
-"""Install this Frappe 15.123.0 pair on a fresh bench and, when asked, run one Cypress spec.
+"""Install this Frappe 15.123.1 pair on a fresh bench and, when asked, run one Cypress spec.
 
 The sibling app comes from the paired upgrade branch. This does not touch a
 running site. Compatibility acceptance stops after migrate, build and ping.
@@ -25,7 +25,7 @@ other_ref = os.environ["OTHER_REF"]
 bench = Path(os.environ["RUNNER_TEMP"]) / "dinext-pair-bench"
 site = "ci.test"
 admin_password = "ci-admin"
-expected_version = "15.123.0"
+expected_version = "15.123.1"
 
 
 def run(*args, cwd=None, timeout=2400, env=None):
