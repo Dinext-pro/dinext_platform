@@ -1,11 +1,50 @@
 # Copyright (c) 2020, Frappe Technologies and Contributors
 # License: MIT. See LICENSE
+from unittest.mock import patch
+
 import frappe
 from frappe.desk.doctype.number_card.number_card import get_cards_for_user
 from frappe.tests.utils import FrappeTestCase
 
+test_dependencies = ["User"]
+
 
 class TestNumberCard(FrappeTestCase):
+	def test_list_checks_document_permissions_for_cards_without_a_module(self):
+		prefix = f"_Test Number Card Permissions {frappe.generate_hash(length=8)}"
+		with self.set_user("Administrator"):
+			card_names = []
+			allowed_cards = []
+
+			for document_type in ("Note", "System Settings"):
+				for module, module_label in (("Desk", "named"), ("", "empty"), (None, "null")):
+					card = frappe.get_doc(
+						{
+							"doctype": "Number Card",
+							"label": f"{prefix} {document_type} {module_label}",
+							"type": "Document Type",
+							"document_type": document_type,
+							"function": "Count",
+						}
+					).insert()
+					frappe.db.set_value("Number Card", card.name, "module", module)
+					card_names.append(card.name)
+					if document_type == "Note":
+						allowed_cards.append(card.name)
+
+		# The report catalogue is unrelated to these Document Type cards.
+		with (
+			self.set_user("test2@example.com"),
+			patch(
+				"frappe.desk.doctype.number_card.number_card.get_allowed_report_names",
+				return_value={"_Test Report"},
+			),
+		):
+			self.assertCountEqual(
+				frappe.get_list("Number Card", filters={"name": ["in", card_names]}, pluck="name"),
+				allowed_cards,
+			)
+
 	def test_link_search_hides_cards_from_blocked_modules(self):
 		user = "test2@example.com"
 		blocked_module = "Contacts"
