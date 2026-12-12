@@ -3,6 +3,7 @@
 from unittest.mock import patch
 
 import frappe
+from frappe.core.doctype.user.test_user import test_user
 from frappe.desk.doctype.number_card.number_card import get_cards_for_user
 from frappe.tests.utils import FrappeTestCase
 
@@ -34,7 +35,9 @@ class TestNumberCard(FrappeTestCase):
 
 		# The report catalogue is unrelated to these Document Type cards.
 		with (
-			self.set_user("test2@example.com"),
+			self.set_user("Administrator"),
+			test_user(roles=["Dashboard Manager"]) as viewer,
+			self.set_user(viewer.name),
 			patch(
 				"frappe.desk.doctype.number_card.number_card.get_allowed_report_names",
 				return_value={"_Test Report"},
