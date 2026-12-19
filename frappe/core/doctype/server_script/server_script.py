@@ -71,14 +71,32 @@ class ServerScript(Document):
 		script_type: DF.Literal["DocType Event", "Scheduler Event", "Permission Query", "API"]
 
 	# end: auto-generated types
+	def before_import(self):
+		if frappe.flags.in_fixtures:
+			# The importer removes the old script for reload before inserting the fixture.
+			self.flags.schedule_before_import = frappe.db.get_value(
+				"Server Script",
+				self.name,
+				("script_type", "disabled", "event_frequency", "cron_format"),
+				as_dict=True,
+				for_update=True,
+			)
+
 	def validate(self):
 		frappe.only_for("Script Manager", True)
-		self.sync_scheduled_jobs()
 		self.clear_scheduled_events()
 		self.check_if_compilable_in_restricted_context()
 
 	def on_update(self):
+		# Scheduled Job Type validates its link to this script when it is saved.
+		self.sync_scheduled_jobs()
 		self.sync_scheduler_events()
+
+	def _scheduling_setting_changed(self, fieldname):
+		previous = self.flags.schedule_before_import
+		if previous is not None:
+			return (previous.get(fieldname) or None) != (self.get(fieldname) or None)
+		return self.has_value_changed(fieldname)
 
 	def clear_cache(self):
 		frappe.cache.delete_value("server_script_map")
@@ -103,7 +121,7 @@ class ServerScript(Document):
 
 	def sync_scheduled_jobs(self):
 		"""Sync Scheduled Job Type statuses if Server Script's disabled status is changed"""
-		if self.script_type != "Scheduler Event" or not self.has_value_changed("disabled"):
+		if self.script_type != "Scheduler Event" or not self._scheduling_setting_changed("disabled"):
 			return
 
 		for scheduled_job in self.scheduled_jobs:
@@ -124,8 +142,11 @@ class ServerScript(Document):
 		"""Deletes existing scheduled jobs by Server Script if self.event_frequency or self.cron_format has changed"""
 		if (
 			self.script_type == "Scheduler Event"
-			and (self.has_value_changed("event_frequency") or self.has_value_changed("cron_format"))
-		) or (self.has_value_changed("script_type") and self.script_type != "Scheduler Event"):
+			and (
+				self._scheduling_setting_changed("event_frequency")
+				or self._scheduling_setting_changed("cron_format")
+			)
+		) or (self._scheduling_setting_changed("script_type") and self.script_type != "Scheduler Event"):
 			for scheduled_job in self.scheduled_jobs:
 				frappe.delete_doc("Scheduled Job Type", scheduled_job.name, delete_permanently=1)
 
