@@ -101,7 +101,14 @@ if version.stdout.count(expected_version) < 2:
     raise SystemExit("Expected Frappe and ERPNext " + expected_version)
 
 if role == "compatibility":
-    print("Paired install, migrate and build passed.", flush=True)
+    run("bench", "--site", site, "set-config", "allow_tests", "true", cwd=bench)
+    run(
+        "bench", "--site", site, "run-tests", "--app", "frappe",
+        "--module", "frappe.core.doctype.server_script.test_scheduler_fixture_reload",
+        "--skip-test-records",
+        cwd=bench,
+    )
+    print("Paired install, migrate, build and scheduler fixture tests passed.", flush=True)
     sys.exit(0)
 
 setup_args = {
