@@ -9,6 +9,7 @@ from rq.timeouts import JobTimeoutException
 
 import frappe
 from frappe import _
+from frappe.core.doctype.file.managed import is_managed_file_url
 from frappe.integrations.offsite_backup_utils import (
 	get_chunk_site,
 	get_latest_backup_file,
@@ -161,7 +162,7 @@ def upload_from_folder(path, is_private, dropbox_folder, dropbox_client, did_not
 		filters={"is_folder": 0, "is_private": is_private, "uploaded_to_dropbox": 0},
 		fields=["file_url", "name", "file_name"],
 	):
-		if not f.file_url:
+		if not f.file_url or is_managed_file_url(f.file_url):
 			continue
 		filename = f.file_url.rsplit("/", 1)[-1]
 

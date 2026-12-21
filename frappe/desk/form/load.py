@@ -12,6 +12,7 @@ import frappe.desk.form.meta
 import frappe.utils
 from frappe import _, _dict
 from frappe.core.doctype.comment.comment import get_document_comments
+from frappe.core.doctype.file.managed import is_managed_file_url
 from frappe.desk.form.document_follow import is_document_followed
 from frappe.model.document import Document
 from frappe.model.utils.user_settings import get_user_settings
@@ -198,37 +199,11 @@ def get_milestones(doctype, name, start=0, limit=20):
 
 
 def get_attachments(dt, dn):
-	return frappe.get_all(
-		"File",
-		fields=[
-			"name",
-			"file_name",
-			"file_url",
-			"file_type",
-			"file_size",
-			"is_private",
-			"attached_to_field",
-			"folder",
-		],
-		filters={"attached_to_name": str(dn), "attached_to_doctype": dt},
-	)
+	return _get_attachments(dt, dn, ())
 
 
-@frappe.whitelist()
-def get_filtered_attachments(dt: str, dn: str | int, filters: str):
-	frappe.get_doc(dt, dn).check_permission("read")
-	filters = frappe.parse_json(filters)
-	if not isinstance(filters, list) or any(
-		not isinstance(filter_row, list)
-		or len(filter_row) != 4
-		or not all(isinstance(value, str) for value in filter_row[:3])
-		for filter_row in filters
-	):
-		frappe.throw(_("Filters must be four-value rows with string doctypes, fields, and operators."))
-	if any(filter_row[0] != "File" for filter_row in filters):
-		frappe.throw(_("Attachment Gallery filters must target File."))
-
-	return frappe.get_all(
+def _get_attachments(dt, dn, filters):
+	files = frappe.get_all(
 		"File",
 		fields=[
 			"name",
@@ -247,6 +222,24 @@ def get_filtered_attachments(dt: str, dn: str | int, filters: str):
 		],
 		limit=0,
 	)
+	return [file for file in files if not is_managed_file_url(file.file_url)]
+
+
+@frappe.whitelist()
+def get_filtered_attachments(dt: str, dn: str | int, filters: str):
+	frappe.get_doc(dt, dn).check_permission("read")
+	filters = frappe.parse_json(filters)
+	if not isinstance(filters, list) or any(
+		not isinstance(filter_row, list)
+		or len(filter_row) != 4
+		or not all(isinstance(value, str) for value in filter_row[:3])
+		for filter_row in filters
+	):
+		frappe.throw(_("Filters must be four-value rows with string doctypes, fields, and operators."))
+	if any(filter_row[0] != "File" for filter_row in filters):
+		frappe.throw(_("Attachment Gallery filters must target File."))
+
+	return _get_attachments(dt, dn, filters)
 
 
 def get_versions(doc: "Document") -> list[dict]:
@@ -315,13 +308,12 @@ def _get_communications(doctype, name, start=0, limit=20):
 	communications = get_communication_data(doctype, name, start, limit)
 	for c in communications:
 		if c.communication_type in ("Communication", "Automated Message"):
-			c.attachments = json.dumps(
-				frappe.get_all(
-					"File",
-					fields=["file_url", "is_private"],
-					filters={"attached_to_doctype": "Communication", "attached_to_name": c.name},
-				)
+			files = frappe.get_all(
+				"File",
+				fields=["file_url", "is_private"],
+				filters={"attached_to_doctype": "Communication", "attached_to_name": c.name},
 			)
+			c.attachments = json.dumps([file for file in files if not is_managed_file_url(file.file_url)])
 
 	return communications
 

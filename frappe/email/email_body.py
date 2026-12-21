@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import frappe
 from frappe import _
+from frappe.core.doctype.file.managed import is_managed_file_url
 from frappe.email.doctype.email_account.email_account import EmailAccount
 from frappe.utils import (
 	cint,
@@ -598,7 +599,7 @@ def replace_filename_with_cid(message, provided_images=None):
 
 
 def get_filecontent_from_path(path):
-	if not path:
+	if not path or is_managed_file_url(path):
 		return
 
 	if path.startswith("/"):

@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import zipfile
+from functools import partial
 from urllib.parse import quote, unquote
 
 from PIL import Image, ImageFile, ImageOps
@@ -17,7 +18,12 @@ from frappe.database.schema import SPECIAL_CHAR_PATTERN
 from frappe.exceptions import DoesNotExistError
 from frappe.model.db_query import requires_owner_constraint
 from frappe.model.document import Document
-from frappe.permissions import SYSTEM_USER_ROLE, get_doctypes_with_read, get_role_permissions
+from frappe.permissions import (
+	SYSTEM_USER_ROLE,
+	get_doctypes_with_read,
+	get_role_permissions,
+	has_final_permission,
+)
 from frappe.utils import (
 	call_hook_method,
 	cint,
@@ -37,11 +43,18 @@ from .exceptions import (
 	FolderNotEmpty,
 	MaxFileSizeReachedError,
 )
+from .managed import (
+	is_managed_file_url,
+	managed_file_path,
+	new_managed_file_url,
+	reject_managed_file_access,
+)
 from .utils import *
 
 exclude_from_linked_with = True
 ImageFile.LOAD_TRUNCATED_IMAGES = True  # nosemgrep
 URL_PREFIXES = ("http://", "https://", "/api/method/")
+_MANAGED_FILE_INSERT = object()
 
 
 class File(Document):
@@ -101,6 +114,9 @@ class File(Document):
 	def before_insert(self):
 		# Ensure correct formatting and type
 		self.file_url = unquote(self.file_url) if self.file_url else ""
+		managed_insert = self.flags.managed_file_insert is _MANAGED_FILE_INSERT
+		if not managed_insert:
+			reject_managed_file_access(self.file_url)
 
 		self.set_folder_name()
 		self.set_is_private()
@@ -108,6 +124,11 @@ class File(Document):
 		self.validate_attachment_limit()
 		self.set_file_type()
 		self.validate_file_extension()
+
+		if managed_insert:
+			self._stage_managed_content()
+			return
+
 		self.validate_private_file_access()
 
 		if self.is_folder:
@@ -129,6 +150,7 @@ class File(Document):
 			# a remote file has no local blob to hash
 			self.content_hash = None
 			self.validate_remote_file()
+			reject_managed_file_access(self.file_url)
 		else:
 			self.save_file(content=self.get_content())
 			self.flags.new_file = True
@@ -138,7 +160,7 @@ class File(Document):
 			self.validate_duplicate_entry()  # Hash is generated in save_file
 
 	def after_insert(self):
-		if not self.is_folder:
+		if not self.is_folder and not is_managed_file_url(self.file_url):
 			self.create_attachment_record()
 
 	def create_attachment_copy(
@@ -164,6 +186,20 @@ class File(Document):
 		attachment.flags.copy_from_existing_file = True
 		return attachment.insert(ignore_permissions=ignore_permissions)
 
+	def before_validate(self):
+		self._validate_managed_file_write()
+
+	def before_change(self):
+		# Document.db_set runs before_change instead of the save validations.
+		self._validate_managed_file_write()
+
+	def _validate_managed_file_write(self):
+		if self.flags.managed_file_insert is _MANAGED_FILE_INSERT:
+			return
+		reject_managed_file_access(self.file_url)
+		if previous := self.get_doc_before_save():
+			reject_managed_file_access(previous.file_url)
+
 	def validate(self):
 		if self.is_folder:
 			if self.file_url:
@@ -174,6 +210,9 @@ class File(Document):
 			self.content_hash = None
 
 		self.validate_attachment_references()
+		if self.flags.managed_file_insert is _MANAGED_FILE_INSERT:
+			return
+
 		self.enforce_public_file_restrictions()
 
 		# when dict is passed to get_doc for creation of new_doc, is_new returns None
@@ -246,7 +285,11 @@ class File(Document):
 		for successor in self.get_successors():
 			setup_folder_path(successor, self.name)
 
+	def before_rename(self, *args, **kwargs):
+		reject_managed_file_access(self.file_url)
+
 	def on_trash(self):
+		reject_managed_file_access(self.file_url)
 		if self.is_home_folder or self.is_attachments_folder:
 			frappe.throw(_("Cannot delete Home and Attachments folders"))
 		self.validate_empty_folder()
@@ -697,6 +740,7 @@ class File(Document):
 		return os.path.exists(self.get_full_path())
 
 	def get_content(self) -> bytes:
+		reject_managed_file_access(self.file_url)
 		if self.is_folder:
 			frappe.throw(_("Cannot get file contents of a Folder"))
 
@@ -725,6 +769,12 @@ class File(Document):
 
 		return self._content
 
+	def get_managed_content(self) -> bytes:
+		"""Read exact managed bytes after the calling application checks access."""
+		if not self.is_private or self.is_folder:
+			raise frappe.PermissionError
+		return managed_file_path(self.file_url or "").read_bytes()
+
 	def get_full_path(self):
 		"""Returns file path from given file name"""
 
@@ -739,6 +789,8 @@ class File(Document):
 				file_path = f"/private/files/{file_path}"
 			else:
 				file_path = f"/files/{file_path}"
+
+		reject_managed_file_access(file_path)
 
 		if file_path.startswith("/private/files/"):
 			file_path = get_files_path(*file_path.split("/private/files/", 1)[1].split("/"), is_private=1)
@@ -859,6 +911,23 @@ class File(Document):
 
 		return {"file_name": os.path.basename(fpath), "file_url": self.file_url}
 
+	def _stage_managed_content(self):
+		# Managed files use independent storage and preserve the original bytes.
+		self._content = self.content
+		self.file_size = self.check_max_file_size()
+		self.check_content()
+		self.content_hash = None
+		call_hook_method("before_write_file", file_size=self.file_size)
+
+		path = managed_file_path(self.file_url)
+		path.parent.mkdir(mode=0o700, exist_ok=True)
+		with path.open("xb") as target:
+			self.flags.managed_file_path = path
+			frappe.db.after_rollback.add(partial(path.unlink, missing_ok=True))
+			target.write(self.content)
+			target.flush()
+			os.fsync(target.fileno())
+
 	def check_max_file_size(self):
 		from frappe.core.api.file import get_max_file_size
 
@@ -874,6 +943,7 @@ class File(Document):
 		return file_size
 
 	def delete_file_data_content(self, only_thumbnail=False):
+		reject_managed_file_access(self.file_url)
 		method = get_hook_method("delete_file_data_content")
 		if method:
 			method(self, only_thumbnail=only_thumbnail)
@@ -989,8 +1059,62 @@ def on_doctype_update():
 	frappe.db.add_index("File", ["file_url(100)"])
 
 
+def insert_managed_file(
+	*,
+	filename: str,
+	content: bytes,
+	attached_to_doctype: str,
+	attached_to_name: str,
+	attached_to_field: str | None = None,
+) -> File:
+	"""Store a new private File after the calling application checks write access."""
+	if not filename or not isinstance(content, bytes) or not content:
+		frappe.throw(_("A file name and nonempty file content are required."))
+
+	file_url = new_managed_file_url(filename)
+	file = frappe.new_doc(
+		"File",
+		file_name=get_safe_file_name(filename),
+		file_url=file_url,
+		is_private=1,
+		content=content,
+		attached_to_doctype=attached_to_doctype,
+		attached_to_name=attached_to_name,
+		attached_to_field=attached_to_field,
+	)
+	savepoint = f"managed_file_{frappe.generate_hash(length=12)}"
+	frappe.db.savepoint(savepoint)
+	file.flags.managed_file_insert = _MANAGED_FILE_INSERT
+	file.flags.notify_update = False
+	try:
+		file.insert(ignore_permissions=True)
+	except Exception:
+		frappe.db.rollback(save_point=savepoint)
+		if path := file.flags.managed_file_path:
+			path.unlink(missing_ok=True)
+		raise
+	finally:
+		file.flags.pop("managed_file_insert", None)
+		file.flags.pop("ignore_permissions", None)
+		frappe.db.release_savepoint(savepoint)
+
+	path = file.flags.pop("managed_file_path")
+
+	def cleanup_after_savepoint_rollback():
+		if not frappe.db.exists("File", {"name": file.name, "file_url": file_url}):
+			path.unlink(missing_ok=True)
+
+	frappe.db.before_commit.add(cleanup_after_savepoint_rollback)
+	return file
+
+
 def has_permission(doc, ptype=None, user=None, debug=False):
 	user = user or frappe.session.user
+
+	if is_managed_file_url(doc.file_url) or not has_final_permission(
+		"File", ptype, doc, user=user, debug=debug
+	):
+		return False
 
 	if user == "Administrator":
 		return True

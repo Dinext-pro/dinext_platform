@@ -35,7 +35,10 @@ def safe_b64decode(binary: bytes) -> bytes:
 
 
 def get_file_url(file_data_name):
+	from frappe.core.doctype.file.managed import reject_managed_file_access
+
 	data = frappe.db.get_value("File", file_data_name, ["file_name", "file_url"], as_dict=True)
+	reject_managed_file_access(data.file_url)
 	return data.file_url or data.file_name
 
 
@@ -313,7 +316,10 @@ def delete_file_from_filesystem(doc, only_thumbnail=False):
 
 def delete_file(path):
 	"""Delete file from `public folder`"""
+	from frappe.core.doctype.file.managed import reject_managed_file_access
+
 	if path:
+		reject_managed_file_access(path)
 		if ".." in path.split("/"):
 			frappe.msgprint(
 				_("It is risky to delete this file: {0}. Please contact your System Manager.").format(path)
@@ -350,6 +356,8 @@ def get_file(fname):
 
 def get_file_path(file_name):
 	"""Returns file path from given file name"""
+	from frappe.core.doctype.file.managed import reject_managed_file_access
+
 	if "../" in file_name:
 		return
 
@@ -369,6 +377,8 @@ def get_file_path(file_name):
 
 	if "/" not in file_path:
 		file_path = "/files/" + file_path
+
+	reject_managed_file_access(file_path)
 
 	if file_path.startswith("/private/files/"):
 		is_private = 1

@@ -105,6 +105,14 @@ pdf_footer_html = "frappe.utils.pdf.pdf_footer_html"
 
 # permissions
 
+final_has_permission = {
+	"File": "frappe.core.doctype.file.managed.final_has_permission",
+}
+
+final_permission_query_conditions = {
+	"File": "frappe.core.doctype.file.managed.final_permission_query_conditions",
+}
+
 permission_query_conditions = {
 	"Event": "frappe.desk.doctype.event.event.get_permission_query_conditions",
 	"ToDo": "frappe.desk.doctype.todo.todo.get_permission_query_conditions",

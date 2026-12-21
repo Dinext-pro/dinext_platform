@@ -8,6 +8,7 @@ from json import JSONDecodeError
 import frappe
 import frappe.utils
 from frappe import _
+from frappe.core.doctype.file.managed import is_managed_file_url
 from frappe.desk.form.load import (
 	_get_communications,
 	add_comments,
@@ -321,6 +322,8 @@ def get_comment_attachments(comment_names: list[str]) -> dict[str, list[dict]]:
 		fields=["file_url", "file_name", "is_private", "attached_to_name"],
 		order_by="creation",
 	):
+		if is_managed_file_url(f.file_url):
+			continue
 		out.setdefault(f.attached_to_name, []).append(
 			{"file_url": f.file_url, "file_name": f.file_name, "is_private": f.is_private}
 		)
