@@ -7,6 +7,7 @@ from collections import namedtuple
 
 import frappe
 from frappe import _
+from frappe.core.doctype.file.managed import is_managed_file_url
 from frappe.core.doctype.role.role import get_info_based_on_role, get_user_info
 from frappe.core.doctype.sms_settings.sms_settings import _send_sms as send_via_sms_gateway
 from frappe.desk.doctype.notification_log.notification_log import enqueue_create_notification
@@ -436,14 +437,18 @@ def get_context(context):
 			attachments.append(self.get_print(doc))
 
 		if self.attach_files == "From Field" and self.from_attach_field:
-			attachments.append({"file_url": doc.get(self.from_attach_field)})
+			file_url = doc.get(self.from_attach_field)
+			if not is_managed_file_url(file_url):
+				attachments.append({"file_url": file_url})
 		elif self.attach_files == "All":
 			attachments.extend(
-				frappe.get_all(
+				file
+				for file in frappe.get_all(
 					"File",
 					fields=["file_url"],
 					filters={"attached_to_doctype": self.document_type, "attached_to_name": doc.name},
 				)
+				if not is_managed_file_url(file.file_url)
 			)
 
 		return attachments

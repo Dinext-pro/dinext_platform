@@ -56,6 +56,10 @@ def run_all(skip_failing: bool = False, patch_type: PatchType | None = None) -> 
 	executed = set(frappe.get_all("Patch Log", filters={"skipped": 0}, fields="patch", pluck="patch"))
 
 	frappe.flags.final_patches = []
+	# run_single clears developer_mode so a patch does not export JSON.
+	# Restore it afterwards: fixture sync in the same process validates
+	# standard charts and rejects them when the flag stays off.
+	previous_developer_mode = frappe.conf.developer_mode
 
 	def run_patch(patch):
 		try:
@@ -69,16 +73,19 @@ def run_all(skip_failing: bool = False, patch_type: PatchType | None = None) -> 
 			print("Failed to execute patch")
 			update_patch_log(patch, skipped=True)
 
-	patches = get_all_patches(patch_type=patch_type)
+	try:
+		patches = get_all_patches(patch_type=patch_type)
 
-	for patch in patches:
-		if patch and (patch not in executed):
+		for patch in patches:
+			if patch and (patch not in executed):
+				run_patch(patch)
+
+		# patches to be run in the end
+		for patch in frappe.flags.final_patches:
+			patch = patch.replace("finally:", "")
 			run_patch(patch)
-
-	# patches to be run in the end
-	for patch in frappe.flags.final_patches:
-		patch = patch.replace("finally:", "")
-		run_patch(patch)
+	finally:
+		frappe.conf.developer_mode = previous_developer_mode
 
 
 def get_all_patches(patch_type: PatchType | None = None) -> list[str]:

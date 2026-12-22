@@ -15,6 +15,8 @@ from frappe.utils import cint, cstr, encode, get_files_path, random_string, stri
 from frappe.utils.file_manager import safe_b64decode
 from frappe.utils.image import optimize_image
 
+from .managed import MANAGED_FILE_URL_PREFIX, is_managed_file_url, reject_managed_file_access
+
 if TYPE_CHECKING:
 	from PIL.ImageFile import ImageFile
 	from requests.models import Response
@@ -86,6 +88,8 @@ def get_extension(
 def get_local_image(file_url: str) -> tuple["ImageFile", str, str]:
 	from PIL import Image
 
+	reject_managed_file_access(file_url)
+
 	if file_url.startswith("/private"):
 		file_url_path = (file_url.lstrip("/"),)
 	else:
@@ -153,6 +157,7 @@ def get_web_image(file_url: str) -> tuple["ImageFile", str, str]:
 def delete_file(path: str) -> None:
 	"""Delete file from `public folder`"""
 	if path:
+		reject_managed_file_access(path)
 		if ".." in path.split("/"):
 			frappe.throw(
 				_("It is risky to delete this file: {0}. Please contact your System Manager.").format(path)
@@ -307,6 +312,7 @@ def update_existing_file_docs(doc: "File") -> None:
 		.set(file_doctype.is_private, doc.is_private)
 		.where(file_doctype.content_hash == doc.content_hash)
 		.where(file_doctype.name != doc.name)
+		.where(file_doctype.file_url.isnull() | file_doctype.file_url.not_like(f"{MANAGED_FILE_URL_PREFIX}%"))
 	).run()
 
 
@@ -324,6 +330,8 @@ def attach_files_to_document(doc: "Document", event) -> None:
 		# we dont want the update to fail if file cannot be attached for some reason
 		value = doc.get(df.fieldname)
 		if not (value or "").startswith(("/files", "/private/files", "http://", "https://")):
+			continue
+		if is_managed_file_url(value):
 			continue
 
 		if frappe.db.exists(
@@ -379,7 +387,7 @@ def relink_files(doc, fieldname, temp_doc_name):
 	Relink files attached to incorrect document name to the new document name
 	by check if file with temp name exists that was created in last 60 minutes
 	"""
-	if not temp_doc_name:
+	if not temp_doc_name or is_managed_file_url(doc.get(fieldname)):
 		return
 	from frappe.utils.data import add_to_date, now_datetime
 
@@ -432,7 +440,7 @@ def relink_mismatched_files(doc: "Document") -> None:
 		for child_row in child_rows:
 			for child_df in child_attach_fields:
 				file_url = child_row.get(child_df.fieldname)
-				if file_url:
+				if file_url and not is_managed_file_url(file_url):
 					frappe.db.set_value(
 						"File",
 						{"file_url": file_url, "attached_to_name": doc.__temporary_name},
@@ -451,6 +459,9 @@ def decode_file_content(content: bytes) -> bytes:
 
 
 def find_file_by_url(path: str, name: str | None = None) -> Optional["File"]:
+	if is_managed_file_url(path):
+		return
+
 	filters = {"file_url": str(path)}
 	if name:
 		filters["name"] = str(name)

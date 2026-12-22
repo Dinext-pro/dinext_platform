@@ -104,6 +104,14 @@ def has_permission(
 	if not user:
 		user = frappe.session.user
 
+	if not doc and hasattr(doctype, "doctype"):
+		# first argument can be doc or doctype
+		doc = doctype
+		doctype = doc.doctype
+
+	if doc and not has_final_permission(doctype, ptype, doc, user=user, debug=debug):
+		return False
+
 	if user == "Administrator":
 		debug and _debug_log("Allowed everything because user is Administrator")
 		return True
@@ -111,11 +119,6 @@ def has_permission(
 	if ptype == "share" and frappe.get_system_settings("disable_document_sharing"):
 		debug and _debug_log("User can't share because sharing is disabled globally from system settings")
 		return False
-
-	if not doc and hasattr(doctype, "doctype"):
-		# first argument can be doc or doctype
-		doc = doctype
-		doctype = doc.doctype
 
 	if frappe.is_table(doctype):
 		return has_child_permission(doctype, ptype, doc, user, raise_exception, parent_doctype, debug=debug)
@@ -204,6 +207,23 @@ def has_permission(
 		)
 
 	return bool(perm)
+
+
+def has_final_permission(doctype, ptype, doc, *, user, debug=False) -> bool:
+	"""Apply the opted-in record vetoes before any permission grants."""
+	methods = frappe.get_hooks("final_has_permission", {}).get(doctype, [])
+	if not methods:
+		return True
+
+	if isinstance(doc, str | int):
+		doc = frappe.get_doc(doctype, doc)
+
+	for method in methods:
+		if frappe.call(method, doc=doc, ptype=ptype, user=user, debug=debug) is False:
+			debug and _debug_log(f"Final permission denied by {method}")
+			return False
+
+	return True
 
 
 def get_doc_permissions(doc, user=None, ptype=None, debug=False):

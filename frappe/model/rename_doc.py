@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 import frappe
 from frappe import _, bold
+from frappe.core.doctype.file.managed import MANAGED_FILE_URL_PREFIX
 from frappe.model.document import Document
 from frappe.model.dynamic_links import get_dynamic_link_map
 from frappe.model.naming import validate_name
@@ -292,8 +293,11 @@ def update_attachments(doctype: str, old: str, new: str) -> None:
 	if doctype != "DocType":
 		File = frappe.qb.DocType("File")
 
-		frappe.qb.update(File).set(File.attached_to_name, new).where(
-			(File.attached_to_name == old) & (File.attached_to_doctype == doctype)
+		(
+			frappe.qb.update(File)
+			.set(File.attached_to_name, new)
+			.where((File.attached_to_name == old) & (File.attached_to_doctype == doctype))
+			.where(File.file_url.isnull() | File.file_url.not_like(f"{MANAGED_FILE_URL_PREFIX}%"))
 		).run()
 
 

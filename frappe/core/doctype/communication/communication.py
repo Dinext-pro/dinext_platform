@@ -16,6 +16,7 @@ from frappe.contacts.doctype.contact.contact import get_contact_name
 from frappe.core.doctype.comment.comment import update_comment_in_doc
 from frappe.core.doctype.communication.email import validate_email
 from frappe.core.doctype.communication.mixins import CommunicationEmailMixin
+from frappe.core.doctype.file.managed import is_managed_file_url
 from frappe.core.utils import get_parent_doc
 from frappe.model.document import Document
 from frappe.utils import (
@@ -320,7 +321,7 @@ class Communication(Document, CommunicationEmailMixin):
 		return self._get_emails_list(self.bcc, exclude_displayname=exclude_displayname)
 
 	def get_attachments(self):
-		return frappe.get_all(
+		files = frappe.get_all(
 			"File",
 			fields=["name", "file_name", "file_url", "is_private"],
 			filters={
@@ -328,6 +329,7 @@ class Communication(Document, CommunicationEmailMixin):
 				"attached_to_doctype": self.DOCTYPE,
 			},
 		)
+		return [file for file in files if not is_managed_file_url(file.file_url)]
 
 	def notify_change(self, action):
 		frappe.publish_realtime(
